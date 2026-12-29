@@ -21,12 +21,12 @@ jobs:
         run: find . -maxdepth 3
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements-trynow.txt
 
       - name: Check files
         run: find . -maxdepth 3
 
-      - name: Run pipeline
+      - name: Run pipeline-trynow
         env:
           SHOPIFY_DOMAIN: ${{ secrets.SHOPIFY_DOMAIN }}
           SHOPIFY_CLIENT_ID: ${{ secrets.SHOPIFY_CLIENT_ID }}
