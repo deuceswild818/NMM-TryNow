@@ -1,4 +1,4 @@
-name: Sync Shopify TryNow to Snowflake
+name: Sync Shopify to Snowflake - GraphQL
 
 on:
   schedule:
