@@ -212,6 +212,25 @@ def run_fulfillment_pipeline():
     cur.execute(
         "CREATE STAGE IF NOT EXISTS SHOPIFY_DATA.RAW.STAGE_FULFILLMENTS"
     )
+    cur.execute("""
+            CREATE TABLE IF NOT EXISTS SHOPIFY_DATA.RAW.BULK_FULFILLMENT_RAW (
+                raw_data VARIANT,
+                loaded_at TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+            )
+        """)
+    cur.execute("""
+            CREATE TABLE IF NOT EXISTS SHOPIFY_DATA.ANALYTICS.DIM_ORDER_FULFILLMENT (
+                order_id STRING PRIMARY KEY,
+                order_number STRING,
+                order_created_at TIMESTAMP_NTZ,
+                order_updated_at TIMESTAMP_NTZ,
+                financial_status STRING,
+                fulfillment_status STRING,
+                is_fulfilled BOOLEAN,
+                total_quantity INT,
+                fulfilled_at TIMESTAMP_NTZ
+            )
+        """)
     cur.execute("TRUNCATE TABLE SHOPIFY_DATA.RAW.BULK_FULFILLMENT_RAW")
     cur.execute(
         f"PUT file://{local_file} @SHOPIFY_DATA.RAW.STAGE_FULFILLMENTS"
