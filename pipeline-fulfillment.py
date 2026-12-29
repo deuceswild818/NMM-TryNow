@@ -59,7 +59,7 @@ mutation {{
             updatedAt
             displayFinancialStatus
             displayFulfillmentStatus
-            totalQuantity
+            subtotalLineItemsQuantity
             fulfillable
             fulfillments(first: 10) {{
               id
@@ -83,6 +83,7 @@ mutation {{
   }}
 }}
 """
+
 
 POLL_QUERY = """
 {
@@ -112,7 +113,7 @@ USING (
         raw_data:displayFinancialStatus::STRING AS financial_status,
         raw_data:displayFulfillmentStatus::STRING AS fulfillment_status,
         (raw_data:displayFulfillmentStatus::STRING = 'FULFILLED') AS is_fulfilled,
-        raw_data:totalQuantity::INT AS total_quantity,
+        raw_data:subtotalLineItemsQuantity::INT AS total_quantity,
         raw_data:fulfillments[0]:createdAt::TIMESTAMP_NTZ AS fulfilled_at
     FROM raw_latest
 ) AS src
