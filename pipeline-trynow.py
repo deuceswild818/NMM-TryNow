@@ -38,7 +38,7 @@ HEADERS = {
 }
 
 
-# Look back 14 days to capture new orders + TryNow trial completions
+# Look back 21 days to capture new orders + TryNow trial completions
 lookback_date = (datetime.now(timezone.utc) - timedelta(days=21)).strftime(
     "%Y-%m-%dT%H:%M:%SZ"
 )
@@ -57,6 +57,21 @@ mutation {{
             updatedAt
             displayFinancialStatus
             tags
+            currentTotalPriceSet {{
+              shopMoney {{
+                amount
+              }}
+            }}
+            totalReceivedSet {{
+              shopMoney {{
+                amount
+              }}
+            }}
+            totalCapturableSet {{
+              shopMoney {{
+                amount
+              }}
+            }}
             lineItems {{
               edges {{
                 node {{
@@ -119,7 +134,10 @@ USING (
             raw_data:createdAt::TIMESTAMP_NTZ AS order_created_at,
             raw_data:updatedAt::TIMESTAMP_NTZ AS order_updated_at,
             raw_data:displayFinancialStatus::STRING AS financial_status,
-            ARRAY_CONTAINS('TryNowCompleted'::VARIANT, raw_data:tags) AS is_trynow_completed
+            ARRAY_CONTAINS('TryNowCompleted'::VARIANT, raw_data:tags) AS is_trynow_completed,
+            raw_data:currentTotalPriceSet:shopMoney:amount::FLOAT AS order_current_total_price,
+            raw_data:totalReceivedSet:shopMoney:amount::FLOAT AS order_captured_revenue,
+            raw_data:totalCapturableSet:shopMoney:amount::FLOAT AS order_uncaptured_revenue
         FROM raw_latest
         WHERE raw_data:id::STRING LIKE 'gid://shopify/Order/%'
     ),
@@ -143,6 +161,9 @@ USING (
         o.order_updated_at,
         o.financial_status,
         o.is_trynow_completed,
+        o.order_current_total_price,
+        o.order_captured_revenue,
+        o.order_uncaptured_revenue,
         li.sku,
         li.quantity,
         li.unit_price,
@@ -157,14 +178,19 @@ WHEN MATCHED THEN UPDATE SET
     target.order_updated_at = src.order_updated_at,
     target.financial_status = src.financial_status,
     target.is_trynow_completed = src.is_trynow_completed,
+    target.order_current_total_price = src.order_current_total_price,
+    target.order_captured_revenue = src.order_captured_revenue,
+    target.order_uncaptured_revenue = src.order_uncaptured_revenue,
     target.quantity = src.quantity
 WHEN NOT MATCHED THEN INSERT (
     line_item_id, order_id, order_number, order_created_at, order_updated_at,
-    financial_status, is_trynow_completed, sku, quantity, unit_price,
+    financial_status, is_trynow_completed, order_current_total_price,
+    order_captured_revenue, order_uncaptured_revenue, sku, quantity, unit_price,
     selling_plan_id, selling_plan_name, is_trynow_item
 ) VALUES (
     src.line_item_id, src.order_id, src.order_number, src.order_created_at, src.order_updated_at,
-    src.financial_status, src.is_trynow_completed, src.sku, src.quantity, src.unit_price,
+    src.financial_status, src.is_trynow_completed, src.order_current_total_price,
+    src.order_captured_revenue, src.order_uncaptured_revenue, src.sku, src.quantity, src.unit_price,
     src.selling_plan_id, src.selling_plan_name, src.is_trynow_item
 );
 """
