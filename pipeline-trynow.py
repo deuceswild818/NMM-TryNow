@@ -37,7 +37,7 @@ HEADERS = {
     "Content-Type": "application/json",
 }
 
-lookback_date = (datetime.now(timezone.utc) - timedelta(days=500)).strftime(
+lookback_date = (datetime.now(timezone.utc) - timedelta(days=21)).strftime(
     "%Y-%m-%dT%H:%M:%SZ"
 )
 
