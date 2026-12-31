@@ -37,9 +37,7 @@ HEADERS = {
     "Content-Type": "application/json",
 }
 
-
-# Look back 21 days to capture new orders + TryNow trial completions
-lookback_date = (datetime.now(timezone.utc) - timedelta(days=500)).strftime(
+lookback_date = (datetime.now(timezone.utc) - timedelta(days=21)).strftime(
     "%Y-%m-%dT%H:%M:%SZ"
 )
 
@@ -57,28 +55,19 @@ mutation {{
             updatedAt
             displayFinancialStatus
             tags
-            currentTotalPriceSet {{
-              shopMoney {{
-                amount
-              }}
-            }}
-            totalReceivedSet {{
-              shopMoney {{
-                amount
-              }}
-            }}
-            totalCapturableSet {{
-              shopMoney {{
-                amount
-              }}
-            }}
             lineItems {{
               edges {{
                 node {{
                   id
                   sku
                   quantity
+                  currentQuantity
                   originalUnitPriceSet {{
+                    shopMoney {{
+                      amount
+                    }}
+                  }}
+                  discountedTotalSet {{
                     shopMoney {{
                       amount
                     }}
@@ -134,10 +123,7 @@ USING (
             raw_data:createdAt::TIMESTAMP_NTZ AS order_created_at,
             raw_data:updatedAt::TIMESTAMP_NTZ AS order_updated_at,
             raw_data:displayFinancialStatus::STRING AS financial_status,
-            ARRAY_CONTAINS('TryNowCompleted'::VARIANT, raw_data:tags) AS is_trynow_completed,
-            raw_data:currentTotalPriceSet:shopMoney:amount::FLOAT AS order_current_total_price,
-            raw_data:totalReceivedSet:shopMoney:amount::FLOAT AS order_captured_revenue,
-            raw_data:totalCapturableSet:shopMoney:amount::FLOAT AS order_uncaptured_revenue
+            ARRAY_CONTAINS('TryNowCompleted'::VARIANT, raw_data:tags) AS is_trynow_completed
         FROM raw_latest
         WHERE raw_data:id::STRING LIKE 'gid://shopify/Order/%'
     ),
@@ -147,9 +133,12 @@ USING (
             raw_data:__parentId::STRING AS order_id,
             raw_data:sku::STRING AS sku,
             raw_data:quantity::INT AS quantity,
+            raw_data:currentQuantity::INT AS current_quantity,
             raw_data:originalUnitPriceSet:shopMoney:amount::FLOAT AS unit_price,
+            raw_data:discountedTotalSet:shopMoney:amount::FLOAT AS line_discounted_total,
             raw_data:sellingPlan:sellingPlanId::STRING AS selling_plan_id,
-            raw_data:sellingPlan:name::STRING AS selling_plan_name
+            raw_data:sellingPlan:name::STRING AS selling_plan_name,
+            COALESCE(raw_data:sellingPlan:name::STRING ILIKE '%Try%', FALSE) AS is_trynow_item
         FROM raw_latest
         WHERE raw_data:id::STRING LIKE 'gid://shopify/LineItem/%'
     )
@@ -161,15 +150,20 @@ USING (
         o.order_updated_at,
         o.financial_status,
         o.is_trynow_completed,
-        o.order_current_total_price,
-        o.order_captured_revenue,
-        o.order_uncaptured_revenue,
         li.sku,
         li.quantity,
+        li.current_quantity,
         li.unit_price,
         li.selling_plan_id,
         li.selling_plan_name,
-        COALESCE(li.selling_plan_name ILIKE '%Try%', FALSE) AS is_trynow_item
+        li.is_trynow_item,
+        CASE
+            WHEN li.is_trynow_item
+             AND (o.is_trynow_completed OR o.financial_status IN ('PAID', 'PARTIALLY_PAID'))
+             AND li.quantity > 0
+            THEN ROUND(li.line_discounted_total * (li.current_quantity / li.quantity), 2)
+            ELSE 0
+        END AS trynow_captured_revenue
     FROM line_items li
     JOIN orders o ON li.order_id = o.order_id
 ) AS src
@@ -178,58 +172,22 @@ WHEN MATCHED THEN UPDATE SET
     target.order_updated_at = src.order_updated_at,
     target.financial_status = src.financial_status,
     target.is_trynow_completed = src.is_trynow_completed,
-    target.order_current_total_price = src.order_current_total_price,
-    target.order_captured_revenue = src.order_captured_revenue,
-    target.order_uncaptured_revenue = src.order_uncaptured_revenue,
-    target.quantity = src.quantity
+    target.quantity = src.quantity,
+    target.current_quantity = src.current_quantity,
+    target.trynow_captured_revenue = src.trynow_captured_revenue
 WHEN NOT MATCHED THEN INSERT (
     line_item_id, order_id, order_number, order_created_at, order_updated_at,
-    financial_status, is_trynow_completed, order_current_total_price,
-    order_captured_revenue, order_uncaptured_revenue, sku, quantity, unit_price,
-    selling_plan_id, selling_plan_name, is_trynow_item
+    financial_status, is_trynow_completed, sku, quantity, current_quantity,
+    unit_price, selling_plan_id, selling_plan_name, is_trynow_item, trynow_captured_revenue
 ) VALUES (
     src.line_item_id, src.order_id, src.order_number, src.order_created_at, src.order_updated_at,
-    src.financial_status, src.is_trynow_completed, src.order_current_total_price,
-    src.order_captured_revenue, src.order_uncaptured_revenue, src.sku, src.quantity, src.unit_price,
-    src.selling_plan_id, src.selling_plan_name, src.is_trynow_item
+    src.financial_status, src.is_trynow_completed, src.sku, src.quantity, src.current_quantity,
+    src.unit_price, src.selling_plan_id, src.selling_plan_name, src.is_trynow_item, src.trynow_captured_revenue
 );
 """
 
 
 def run_pipeline():
-  diag_query = """
-  {
-    currentAppInstallation {
-      accessScopes {
-        handle
-      }
-    }
-    orders(first: 1) {
-      edges {
-        node {
-          id
-          name
-          lineItems(first: 1) {
-            edges {
-              node {
-                id
-                sellingPlan {
-                  sellingPlanId
-                  name
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  """
-  diag_res = requests.post(
-      GRAPHQL_URL, json={"query": diag_query}, headers=HEADERS, timeout=360
-  ).json()
-  print("Diagnostic check:", diag_res)
-  # 1. Trigger Shopify Bulk Query
   resp = requests.post(
       GRAPHQL_URL, json={"query": BULK_MUTATION}, headers=HEADERS, timeout=360
   )
@@ -249,7 +207,7 @@ def run_pipeline():
   errors = bulk_result.get("userErrors", [])
   if errors:
     raise RuntimeError(f"Shopify GraphQL Error: {errors}")
-  # 2. Poll until COMPLETED
+
   while True:
     poll_resp = requests.post(
         GRAPHQL_URL, json={"query": POLL_QUERY}, headers=HEADERS, timeout=360
@@ -279,12 +237,10 @@ def run_pipeline():
     print("No updated orders found in window.")
     return
 
-  # 3. Download JSONL locally
   local_file = "/tmp/shopify_orders.jsonl"
   with open(local_file, "wb") as f:
     f.write(requests.get(download_url, timeout=360).content)
 
-  # 4. Load into Snowflake & Merge
   conn = snowflake.connector.connect(
       user=os.environ["SNOWFLAKE_USER"],
       password=os.environ["SNOWFLAKE_PASSWORD"],
